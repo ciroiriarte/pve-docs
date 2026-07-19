@@ -65,23 +65,23 @@ nodes that can be accessed as RBD (RADOS Block Device).
 
 
 .Available storage types
-[width="100%",cols="<2d,1*m,4*d",options="header"]
+[width="100%",cols="<2d,1*m,5*d",options="header"]
 |========================================================================
-|Description    |Plugin type |Level  |Shared|Snapshots|Stable
-|ZFS (local)    |zfspool     |both^1^|no    |yes      |yes
-|Directory      |dir         |file   |no    |yes^2^   |yes
-|BTRFS          |btrfs       |file   |no    |yes      |TP^5^
-|NFS            |nfs         |file   |yes   |yes^2^   |yes
-|CIFS           |cifs        |file   |yes   |yes^2^   |yes
-|Proxmox Backup |pbs         |both   |yes   |n/a      |yes
-|CephFS         |cephfs      |file   |yes   |yes      |yes
-|LVM            |lvm         |block  |no^3^ |yes^4^   |yes
-|LVM-thin       |lvmthin     |block  |no    |yes      |yes
-|iSCSI/kernel   |iscsi       |block  |yes^3^|yes^4^   |yes
-|iSCSI/libiscsi |iscsidirect |block  |yes^3^|yes^4^   |yes
-|FC/SAS         |native^6^   |block  |yes^3^|yes^4^   |yes
-|Ceph/RBD       |rbd         |block  |yes   |yes      |yes
-|ZFS over iSCSI |zfs         |block  |yes   |yes      |yes
+|Description    |Plugin type |Level  |Shared|Snapshots|Clone offload^7^|Stable
+|ZFS (local)    |zfspool     |both^1^|no    |yes      |no              |yes
+|Directory      |dir         |file   |no    |yes^2^   |yes^8^          |yes
+|BTRFS          |btrfs       |file   |no    |yes      |yes             |TP^5^
+|NFS            |nfs         |file   |yes   |yes^2^   |no              |yes
+|CIFS           |cifs        |file   |yes   |yes^2^   |no              |yes
+|Proxmox Backup |pbs         |both   |yes   |n/a      |n/a             |yes
+|CephFS         |cephfs      |file   |yes   |yes      |no              |yes
+|LVM            |lvm         |block  |no^3^ |yes^4^   |no              |yes
+|LVM-thin       |lvmthin     |block  |no    |yes      |yes             |yes
+|iSCSI/kernel   |iscsi       |block  |yes^3^|yes^4^   |no              |yes
+|iSCSI/libiscsi |iscsidirect |block  |yes^3^|yes^4^   |no              |yes
+|FC/SAS         |native^6^   |block  |yes^3^|yes^4^   |n/a             |yes
+|Ceph/RBD       |rbd         |block  |yes   |yes      |yes             |yes
+|ZFS over iSCSI |zfs         |block  |yes   |yes      |no              |yes
 |========================================================================
 
 ^1^: Disk images for VMs are stored in ZFS volume (zvol) datasets, which provide
@@ -111,6 +111,17 @@ xref:pvesm_lvm_config[LVM configuration] section.
 
 ^6^ Fibre Channel (FC) and SAS block storage is handled directly by the host
 without a dedicated storage plugin.
+
+^7^ Whether a *full* clone can be handed to the storage instead of being copied
+byte by byte by the host. Off by default; enable it per storage with the
+`copy-offload` option. This only applies within one storage backend -- copying
+between two different backends always goes through the host. Storages marked
+`no` are not necessarily incapable, they simply have no implementation yet.
+
+^8^ Only when the underlying filesystem supports reflinks (XFS created with
+`reflink=1`, btrfs, or ZFS with block cloning enabled), and not for a 'qcow2'
+image that has a backing file, since copying such an image would reproduce its
+dependency on the base rather than a standalone disk.
 
 
 Thin Provisioning
@@ -276,6 +287,31 @@ Preallocation mode (`off|metadata|falloc|full`) for `raw` and `qcow2` images on
 file-based storages. The default is `metadata`, which is treated like `off` for
 `raw` images. When using network storages in combination with large `qcow2`
 images, using `off` can help to avoid timeouts.
+
+copy-offload::
+
+Let the storage perform full clones itself instead of the host copying the image
+byte by byte with `qemu-img convert`. Disabled by default. Depending on the
+backend this can make a full clone close to instant and cost little or no extra
+space, because the copy shares blocks with its source copy-on-write. The result
+is still a normal, independent disk: the source can be deleted afterwards.
+
+It only takes effect when both storages are instances of the same plugin and
+that plugin supports it -- see the ``Clone offload'' column above. Anything else
+falls back to the usual host-side copy, so turning this on is safe even where it
+cannot be used.
+
+copy-offload-timeout::
+
+How long to wait, in seconds, for an offloaded copy to become independent of its
+source before giving up and cleaning up the unfinished target (default: 86400,
+one day). The timer restarts every time the backend reports progress, so this
+bounds a copy that has stalled rather than one that is merely slow -- a large
+disk on a busy backend will not trip it.
+
+Only relevant for backends that copy in the background, such as Ceph/RBD, where
+the clone is readable immediately but has to be flattened before it stops
+depending on its source. Backends that finish instantly never reach it.
 
 WARNING: It is not advisable to use the same storage pool on different
 {pve} clusters. Some storage operation need exclusive access to the
